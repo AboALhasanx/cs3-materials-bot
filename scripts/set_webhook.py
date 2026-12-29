@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 from urllib.parse import urlparse
 
 import telebot
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET
 
