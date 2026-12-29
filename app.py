@@ -18,7 +18,7 @@ logger = logging.getLogger("cs3.webhook")
 
 
 class UpdateDeduplicator:
-    """Bounded per-instance cache that filters Telegram webhook retries."""
+    """Bounded per-instance cache for completed and in-flight updates."""
 
     def __init__(
         self,
@@ -31,9 +31,11 @@ class UpdateDeduplicator:
         self.max_size = max(1, int(max_size))
         self._clock = clock
         self._items: OrderedDict[int, float] = OrderedDict()
+        self._in_flight: set[int] = set()
         self._lock = threading.Lock()
 
-    def reserve(self, update_id: int) -> bool:
+    def reserve(self, update_id: int) -> str:
+        """Return ``reserved``, ``in_flight`` or ``duplicate``."""
         now = self._clock()
         with self._lock:
             while self._items:
@@ -42,15 +44,24 @@ class UpdateDeduplicator:
                     break
                 self._items.pop(oldest_id, None)
             if update_id in self._items:
-                return False
+                return "duplicate"
+            if update_id in self._in_flight:
+                return "in_flight"
+            self._in_flight.add(update_id)
+            return "reserved"
+
+    def complete(self, update_id: int) -> None:
+        now = self._clock()
+        with self._lock:
+            self._in_flight.discard(update_id)
             self._items[update_id] = now
+            self._items.move_to_end(update_id)
             while len(self._items) > self.max_size:
                 self._items.popitem(last=False)
-            return True
 
     def release(self, update_id: int) -> None:
         with self._lock:
-            self._items.pop(update_id, None)
+            self._in_flight.discard(update_id)
 
 
 def _valid_secret(value: str) -> bool:
@@ -119,8 +130,13 @@ def create_app(
             return jsonify(ok=False, error="invalid_update_id"), 400
 
         dedup: UpdateDeduplicator = state["dedup"]
-        if not dedup.reserve(update_id):
+        reservation = dedup.reserve(update_id)
+        if reservation == "duplicate":
             return jsonify(ok=True, duplicate=True), 200
+        if reservation == "in_flight":
+            response = jsonify(ok=False, error="update_in_progress")
+            response.headers["Retry-After"] = "1"
+            return response, 503
 
         try:
             telegram_bot = state["bot"] or _load_bot()
@@ -131,6 +147,7 @@ def create_app(
             logger.error("Webhook update processing failed (%s)", type(exc).__name__)
             return jsonify(ok=False, error="update_processing_failed"), 500
 
+        dedup.complete(update_id)
         return jsonify(ok=True), 200
 
     return app

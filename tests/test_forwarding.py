@@ -8,7 +8,10 @@ class BatchUnsupportedBot:
         self.individual_ids = []
 
     def forward_messages(self, destination, source, message_ids):
-        raise RuntimeError("bulk endpoint rejected")
+        error = RuntimeError("bulk endpoint rejected")
+        error.error_code = 400
+        error.description = "Bad Request"
+        raise error
 
     def forward_message(self, destination, source, message_id):
         self.individual_ids.append(message_id)
@@ -65,3 +68,14 @@ def test_fallback_error_is_not_hidden():
 
     with pytest.raises(ValueError, match="source message unavailable"):
         forward_content_messages(BrokenBot(), 100, -200, [1, 2])
+
+
+def test_transport_error_does_not_retry_and_risk_duplicate_delivery():
+    class TimedOutBot(BatchUnsupportedBot):
+        def forward_messages(self, destination, source, message_ids):
+            raise TimeoutError("request timed out after send")
+
+    bot = TimedOutBot()
+    with pytest.raises(TimeoutError, match="after send"):
+        forward_content_messages(bot, 100, -200, [1, 2])
+    assert bot.individual_ids == []

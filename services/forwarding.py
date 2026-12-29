@@ -49,6 +49,10 @@ def forward_content_messages(bot, destination, source, message_ids):
     try:
         return forward_many(destination, source, message_ids)
     except Exception as batch_error:
+        # A timeout can happen after Telegram accepted the batch; retrying
+        # then could duplicate files. Fall back only on a definite API 400.
+        if getattr(batch_error, "error_code", None) != 400:
+            raise
         code, description = _api_error_details(batch_error)
         logger.warning(
             "Telegram bulk forward failed (code=%s, description=%s); "

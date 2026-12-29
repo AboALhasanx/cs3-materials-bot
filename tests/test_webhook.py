@@ -57,6 +57,27 @@ def test_webhook_processes_valid_update_once():
     assert bot.updates[0].update_id == 42
 
 
+def test_webhook_does_not_acknowledge_an_in_flight_duplicate():
+    bot = FakeBot()
+    dedup = UpdateDeduplicator()
+    assert dedup.reserve(42) == "reserved"
+    app = create_app(
+        bot,
+        secret_provider=lambda: "test_secret_123",
+        deduplicator=dedup,
+    )
+    app.config.update(TESTING=True)
+    response = app.test_client().post(
+        "/webhook",
+        json={"update_id": 42},
+        headers={"X-Telegram-Bot-Api-Secret-Token": "test_secret_123"},
+    )
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    assert bot.updates == []
+
+
 def test_webhook_releases_update_after_processing_failure():
     class FailingBot(FakeBot):
         def process_new_updates(self, updates):
@@ -75,7 +96,7 @@ def test_webhook_releases_update_after_processing_failure():
 
     response = client.post("/webhook", json={"update_id": 9}, headers=headers)
     assert response.status_code == 500
-    assert dedup.reserve(9)
+    assert dedup.reserve(9) == "reserved"
 
 
 def test_invalid_webhook_secret_configuration_fails_closed():
