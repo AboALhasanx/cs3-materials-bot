@@ -56,9 +56,3 @@ TELEGRAM_PROXY_URL = os.getenv("TELEGRAM_PROXY_URL", "").strip()
 # Webhook mode is used by serverless hosts such as Vercel. Leave empty for
 # local polling; production webhook deployments must configure a secret.
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
-
-# Public Firebase Realtime Database base URL. Override it per environment.
-_DEFAULT_FIREBASE_URL = "https://csbotproject-60ec6-default-rtdb.firebaseio.com/"
-FIREBASE_URL = (
-    os.getenv("FIREBASE_URL", "").strip() or _DEFAULT_FIREBASE_URL
-).rstrip("/") + "/"

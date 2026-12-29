@@ -159,7 +159,7 @@ development, while `app.py` exposes `/health` and `/webhook` for production.
 2. Set these Production environment variables in Vercel: `BOT_TOKEN`,
    `ADMIN_ID`, `CS_STG3`, `CS_STG3_ONEFILE`, `CS_STG3_DELETED`, `CS_APPS`,
    `LOG_CHANNEL_ID`, and `TELEGRAM_WEBHOOK_SECRET`. Optionally set
-   `FIREBASE_URL` and `TELEGRAM_PROXY_URL`.
+   `TELEGRAM_PROXY_URL`.
 3. Deploy from the repository root with `vercel deploy --prod`.
 4. Verify `/health` and `/ready` return `{"status":"ok"}`.
 5. Set `WEBHOOK_URL` in the local `.env` and run:

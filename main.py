@@ -12,7 +12,6 @@ from config import (
     BOT_TOKEN,
     LOG_CHANNEL_ID,
     TELEGRAM_PROXY_URL,
-    FIREBASE_URL,
     cs_stg3,
     cs_stg3_onefile,
     cs_stg3_deleted,
@@ -117,98 +116,7 @@ from membership import MembershipChecker
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None, threaded=False)
 content_registry = ContentRegistry()
 
-# ========== تسجيل بيانات المستخدمين ==========
 membership_checker = MembershipChecker(bot, cache_ttl=60, max_cache_size=4096)
-
-def log_user(message):
-    user_id = str(message.from_user.id)
-    current_data = {
-        "id": user_id,
-        "first_name": message.from_user.first_name or "NoName",
-        "username": f"@{message.from_user.username}" if message.from_user.username else "NoUsername"
-    }
-
-    try:
-        response = requests.get(f"{FIREBASE_URL}/users/{user_id}.json", timeout=3)
-        if response.status_code == 200:
-            existing_data = response.json()
-            if not existing_data:
-                requests.put(f"{FIREBASE_URL}/users/{user_id}.json", json=current_data, timeout=3)
-                bot.send_message(ADMIN_ID, f"🆕 مستخدم جديد:\nID: {user_id}\nUsername: {current_data['username']}")
-            else:
-                if existing_data.get("first_name") != current_data["first_name"] or \
-                  existing_data.get("username") != current_data["username"]:
-                    requests.put(f"{FIREBASE_URL}/users/{user_id}.json", json=current_data, timeout=3)
-                    bot.send_message(ADMIN_ID, f"🔄 تم تحديث بيانات:\nID: {user_id}\nUsername: {current_data['username']}")
-    except Exception as e:
-        print(f"خطأ في Firebase: {type(e).__name__}")
-
-
-def load_users(): # type: ignore
-    try:
-        response = requests.get(f"{FIREBASE_URL}/users.json", timeout=10)
-        if response.status_code == 200:
-            return response.json() or {}
-    except Exception as e:
-        print(f"خطأ في جلب المستخدمين: {type(e).__name__}")
-    return {}
-
-
-
-# ========== أوامر الإذاعة =============
-
-def deactivate_user(uid):
-    """
-    تقوم هذه الدالة بتحديث حالة المستخدم في قاعدة البيانات
-    لتعتبره غير نشط (active=False) في حال لم يستجب للبوت (مثل حالة Forbidden).
-    """
-    try:
-        url = f"{FIREBASE_URL}/users/{uid}.json"
-        # نستخدم patch لتحديث الحقل active فقط
-        response = requests.patch(url, json={"active": False}, timeout=10)
-        if response.status_code == 200:
-            print(f"تم تحديث حالة المستخدم {uid} إلى غير نشط.")
-        else:
-            print(f"فشل تحديث حالة المستخدم {uid}: {response.status_code}")
-    except Exception as ex:
-        print(f"حدث خطأ أثناء تحديث حالة المستخدم {uid}: {type(ex).__name__}")
-
-@bot.message_handler(commands=['bro'])
-def broadcast(message):
-    user_id = message.from_user.id
-    if user_id != ADMIN_ID:
-        bot.reply_to(message, "🚫 فقط الأدمن يمكنه استخدام هذا الأمر.")
-        return
-
-    if not message.reply_to_message:
-        bot.reply_to(message, "❗ استخدم الأمر بالرد على الرسالة المراد إرسالها.")
-        return
-
-    original = message.reply_to_message
-    users = load_users()
-
-    count = 0
-    for uid, info in users.items():
-        if info.get("banned"):
-            continue  # تجاهل المستخدمين المحظورين
-        try:
-            # محاولة إرسال الرسالة باستخدام copy_message
-            bot.copy_message(
-                chat_id=int(uid),
-                from_chat_id=original.chat.id,
-                message_id=original.message_id
-            )
-            count += 1
-        except Exception as e:
-            error_message = str(e)
-            print(f"فشل الإرسال إلى {uid}: {error_message}")
-            # إذا كان الخطأ يتعلق بأن البوت غير قادر على إرسال رسالة (مثل Forbidden)
-            if "Forbidden" in error_message:
-                deactivate_user(uid)
-
-    bot.reply_to(message, f"✅ تم إرسال البرودكاست إلى {count} مستخدم.")
-
-
 
 # =========[ التحقق من عضوية المستخدم في القنوات ]=========
 def is_user_member(user_id, chat_id):
@@ -244,10 +152,8 @@ def send_welcome(message):
     log_and_forward(message)
     """
     الأمر /start:
-    - يسجل المستخدم في ملف JSON (log_user)
     - يرسل رسالة ترحيبية فيها قائمة المواد.
     """
-    log_user(message)  # ← يتم الحفظ هنا فقط
     def respond(msg):
         welcome_text = (
             "<b>• شلونهم ابطالنا 🦾\n\n"
