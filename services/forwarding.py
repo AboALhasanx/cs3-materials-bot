@@ -19,13 +19,25 @@ def forward_content_messages(bot, destination, source, message_ids):
     """Forward one or more content messages, falling back to single forwards.
 
     Telegram's bulk-forward endpoint can reject a batch even when its
-    individual messages are forwardable. Retry each message in the stored
-    order before reporting a failure to the caller.
+    individual messages are forwardable. It also requires message IDs to be
+    strictly increasing. For unordered catalogs, preserve their chosen order
+    by forwarding messages individually instead of sorting them.
     """
     if not message_ids:
         return []
     if len(message_ids) == 1:
         return [bot.forward_message(destination, source, message_ids[0])]
+
+    if any(left >= right for left, right in zip(message_ids, message_ids[1:])):
+        logger.info(
+            "Forwarding %d unordered content message(s) individually "
+            "to preserve catalog order",
+            len(message_ids),
+        )
+        return [
+            bot.forward_message(destination, source, message_id)
+            for message_id in message_ids
+        ]
 
     forward_many = getattr(bot, "forward_messages", None)
     if not callable(forward_many):

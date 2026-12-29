@@ -17,11 +17,12 @@ class BatchUnsupportedBot:
 
 def test_bulk_forward_failure_falls_back_in_original_order(caplog):
     bot = BatchUnsupportedBot()
+    caplog.set_level("WARNING")
 
-    result = forward_content_messages(bot, 100, -200, [4, 2, 8])
+    result = forward_content_messages(bot, 100, -200, [2, 4, 8])
 
-    assert result == [4, 2, 8]
-    assert bot.individual_ids == [4, 2, 8]
+    assert result == [2, 4, 8]
+    assert bot.individual_ids == [2, 4, 8]
     assert "retrying 3 message(s) individually" in caplog.text
 
 
@@ -32,6 +33,29 @@ def test_single_message_uses_single_forward_without_bulk_call():
 
     assert result == [7]
     assert bot.individual_ids == [7]
+
+
+def test_unordered_catalog_ids_skip_bulk_and_preserve_order(caplog):
+    class Bot:
+        def __init__(self):
+            self.individual_ids = []
+
+        def forward_messages(self, destination, source, message_ids):
+            raise AssertionError("bulk forward must not receive unordered IDs")
+
+        def forward_message(self, destination, source, message_id):
+            self.individual_ids.append(message_id)
+            return message_id
+
+    bot = Bot()
+    ids = [234, 235, 240, 226, 264, 267]
+    caplog.set_level("INFO")
+
+    result = forward_content_messages(bot, 100, -200, ids)
+
+    assert result == ids
+    assert bot.individual_ids == ids
+    assert "preserve catalog order" in caplog.text
 
 
 def test_fallback_error_is_not_hidden():
