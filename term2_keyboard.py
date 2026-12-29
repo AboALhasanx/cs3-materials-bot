@@ -109,7 +109,7 @@ def data_mining_theo_buttons():
 
 def data_mining_lab_buttons():
     button_texts = [
-    "المادة في ملف واحد كاملة 📁 ⚒ "
+    "المادة في ملف واحد كاملة 📁 ⚒"
     , "كل جابتر  بملف 🗂 ⚒"
     , "ملخصات و توضيحات 📝 ⚒"
     , "البرنامج الي نطبق عليه Jupyter 💻 ⚒"

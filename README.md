@@ -10,6 +10,8 @@ built with [`pyTelegramBotAPI`](https://pytba.readthedocs.io/).
 ```
 cs3/
 ├── main.py                           ← Bot entry point
+├── app.py                            ← Flask webhook entrypoint for Vercel
+├── membership.py                     ← Bounded membership-check cache
 ├── config.py                         ← Tokens & channel IDs
 ├── global_vars.py                    ← UI strings & emoji prefixes
 ├── term1_keyboard.py                 ← Term 1 keyboard definitions
@@ -21,6 +23,7 @@ cs3/
 ├── scripts/
 │   ├── validate_content_items.py     ← Validates content_items.json
 │   └── check_content_registry.py     ← Smoke-test for ContentRegistry
+│   └── set_webhook.py                ← Safely sets the production Telegram webhook
 ```
 
 ---
@@ -142,7 +145,32 @@ Edit only `data/content_items.json` to add or update content:
 1. Add or update an entry in `data/content_items.json`.
 2. Run `python scripts\validate_content_items.py` to verify integrity.
 3. Run `python scripts\check_content_registry.py` to check the registry.
-4. Restart the bot (its main loop reads the catalog on startup).
+4. Restart the bot (polling mode) or redeploy it (webhook mode).
+
+---
+
+## Vercel deployment
+
+Vercel runs this bot as a Flask webhook Function; it cannot run the bot's
+long-polling loop continuously. `main.py` keeps polling available for local
+development, while `app.py` exposes `/health` and `/webhook` for production.
+
+1. Create a separate Vercel project for CS3 (for example, `cs-stg3-bot`).
+2. Set these Production environment variables in Vercel: `BOT_TOKEN`,
+   `ADMIN_ID`, `CS_STG3`, `CS_STG3_ONEFILE`, `CS_STG3_DELETED`, `CS_APPS`,
+   `LOG_CHANNEL_ID`, and `TELEGRAM_WEBHOOK_SECRET`. Optionally set
+   `FIREBASE_URL` and `TELEGRAM_PROXY_URL`.
+3. Deploy from the repository root with `vercel deploy --prod`.
+4. Verify `/health` and `/ready` return `{"status":"ok"}`.
+5. Set `WEBHOOK_URL` in the local `.env` and run:
+
+   ```powershell
+   python scripts\set_webhook.py
+   ```
+
+The webhook secret is sent to Telegram and checked on every request. The
+registration script preserves pending Telegram updates; it does not drop them.
+Keep `.env` and `users.json` out of Git.
 
 ---
 
@@ -150,7 +178,10 @@ Edit only `data/content_items.json` to add or update content:
 
 ```powershell
 # Compile all Python files
-python -m py_compile main.py services\content_registry.py scripts\*.py
+python -m py_compile app.py main.py membership.py services\content_registry.py scripts\*.py
+
+# Run unit tests
+python -m pytest -q
 
 # Run all validators
 python scripts\validate_content_items.py

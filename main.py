@@ -1,6 +1,9 @@
 import telebot
 import random
+import time
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from telebot import apihelper
 
 # =========[ استيراد البيانات من الملفات الأخرى ]=========
@@ -9,14 +12,38 @@ from config import (
     BOT_TOKEN,
     LOG_CHANNEL_ID,
     TELEGRAM_PROXY_URL,
+    FIREBASE_URL,
     cs_stg3,
     cs_stg3_onefile,
     cs_stg3_deleted,
     cs_apps
 )
 
-if TELEGRAM_PROXY_URL:
-    apihelper.proxy = {"https": TELEGRAM_PROXY_URL}
+# API / Network session optimization & connection pooling
+_http_session = requests.Session()
+_http_adapter = HTTPAdapter(
+    pool_connections=20,
+    pool_maxsize=20,
+    max_retries=Retry(
+        total=3,
+        backoff_factor=0.2,
+        status_forcelist=[500, 502, 503, 504],
+        raise_on_status=False,
+    ),
+)
+_http_session.mount("https://", _http_adapter)
+_http_session.mount("http://", _http_adapter)
+
+apihelper.session = _http_session
+apihelper.SESSION_TIME_TO_LIVE = None
+apihelper.CONNECT_TIMEOUT = 5
+apihelper.READ_TIMEOUT = 10
+apihelper.LONG_POLLING_TIMEOUT = 10
+
+if TELEGRAM_PROXY_URL and TELEGRAM_PROXY_URL.strip():
+    apihelper.proxy = {"https": TELEGRAM_PROXY_URL.strip()}
+else:
+    apihelper.proxy = None
 
 from global_vars import (
     about_bot_msg,
@@ -82,16 +109,15 @@ from term2_keyboard import (
 )
 
 from services.content_registry import ContentRegistry
+from membership import MembershipChecker
 
 
 # =========[ تهيئة البوت ]=========
-bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None)
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None, threaded=False)
 content_registry = ContentRegistry()
 
-
-
 # ========== تسجيل بيانات المستخدمين ==========
-FIREBASE_URL = "https://csbotproject-60ec6-default-rtdb.firebaseio.com/"
+membership_checker = MembershipChecker(bot, cache_ttl=60, max_cache_size=4096)
 
 def log_user(message):
     user_id = str(message.from_user.id)
@@ -102,28 +128,28 @@ def log_user(message):
     }
 
     try:
-        response = requests.get(f"{FIREBASE_URL}/users/{user_id}.json")
+        response = requests.get(f"{FIREBASE_URL}/users/{user_id}.json", timeout=3)
         if response.status_code == 200:
             existing_data = response.json()
             if not existing_data:
-                requests.put(f"{FIREBASE_URL}/users/{user_id}.json", json=current_data)
+                requests.put(f"{FIREBASE_URL}/users/{user_id}.json", json=current_data, timeout=3)
                 bot.send_message(ADMIN_ID, f"🆕 مستخدم جديد:\nID: {user_id}\nUsername: {current_data['username']}")
             else:
                 if existing_data.get("first_name") != current_data["first_name"] or \
                   existing_data.get("username") != current_data["username"]:
-                    requests.put(f"{FIREBASE_URL}/users/{user_id}.json", json=current_data)
+                    requests.put(f"{FIREBASE_URL}/users/{user_id}.json", json=current_data, timeout=3)
                     bot.send_message(ADMIN_ID, f"🔄 تم تحديث بيانات:\nID: {user_id}\nUsername: {current_data['username']}")
     except Exception as e:
-        print(f"خطأ في Firebase: {e}")
+        print(f"خطأ في Firebase: {type(e).__name__}")
 
 
 def load_users(): # type: ignore
     try:
-        response = requests.get(f"{FIREBASE_URL}/users.json")
+        response = requests.get(f"{FIREBASE_URL}/users.json", timeout=10)
         if response.status_code == 200:
             return response.json() or {}
     except Exception as e:
-        print(f"خطأ في جلب المستخدمين: {e}")
+        print(f"خطأ في جلب المستخدمين: {type(e).__name__}")
     return {}
 
 
@@ -138,13 +164,13 @@ def deactivate_user(uid):
     try:
         url = f"{FIREBASE_URL}/users/{uid}.json"
         # نستخدم patch لتحديث الحقل active فقط
-        response = requests.patch(url, json={"active": False})
+        response = requests.patch(url, json={"active": False}, timeout=10)
         if response.status_code == 200:
             print(f"تم تحديث حالة المستخدم {uid} إلى غير نشط.")
         else:
             print(f"فشل تحديث حالة المستخدم {uid}: {response.status_code}")
     except Exception as ex:
-        print(f"حدث خطأ أثناء تحديث حالة المستخدم {uid}: {ex}")
+        print(f"حدث خطأ أثناء تحديث حالة المستخدم {uid}: {type(ex).__name__}")
 
 @bot.message_handler(commands=['bro'])
 def broadcast(message):
@@ -185,12 +211,7 @@ def broadcast(message):
 
 # =========[ التحقق من عضوية المستخدم في القنوات ]=========
 def is_user_member(user_id, chat_id):
-    try:
-        chat_member = bot.get_chat_member(chat_id, user_id)
-        return chat_member.status in ['member', 'administrator', 'creator']
-    except Exception as e:
-        print(f"Error checking membership: {e}")
-        return False
+    return membership_checker.is_member(user_id, chat_id)
 
 
 def check_and_respond(message, response_function, *args):
@@ -271,7 +292,7 @@ def open_rating_menu_cmd(message):
 @bot.message_handler(func=lambda message: message.text in [
     "🎖🏆 واحد عراق 😶‍🌫✋🏻",
     "عاش يسطا 👀🔥",
-    "الله على الروقان ✨",
+    "الله على الروقان ✨😌",
     "جيد 👍🙂",
     "تحجي صدك 🦦؟"
 ])
@@ -286,7 +307,7 @@ def handle_rating(message):
 
     if rating == "تحجي صدك 🦦؟":
         response_text = "هاي ليش 💔🗿؟ \nراسلني وكلي اذا اكو مشكلة بالبوت @ab0_alhasan"
-    elif rating == "الله على الروقان ✨":
+    elif rating == "الله على الروقان ✨😌":
         response_text = random.choice(good_response)
     elif rating == "جيد 👍🙂":
         response_text = random.choice(ok_response)
@@ -574,54 +595,71 @@ def get_file_command(message, command):
 
     message_text = "⬆️⬆️🫡"
     try:
-        for post_id in message_ids:
-            bot.forward_message(message.chat.id, CHANNEL_ID, post_id)
+        if len(message_ids) == 1:
+            bot.forward_message(message.chat.id, CHANNEL_ID, message_ids[0])
+        elif len(message_ids) > 1:
+            forward_many = getattr(bot, "forward_messages", None)
+            if callable(forward_many):
+                forward_many(message.chat.id, CHANNEL_ID, message_ids)
+            else:
+                for post_id in message_ids:
+                    bot.forward_message(message.chat.id, CHANNEL_ID, post_id)
         bot.reply_to(message, message_text)
     except Exception as e:
-        print("[forward] failed")
-        print(f"  command={command}")
-        print(f"  channel_key={content.get('channel_key')}")
-        print(f"  channel_id={CHANNEL_ID}")
-        print(f"  message_ids={message_ids}")
-        print(f"  error_type={type(e).__name__}")
-        print(f"  error={e}")
+        print(f"[forward] error: {type(e).__name__}")
         bot.reply_to(message, "💢اكو مشكلة من البوت.\n حاول مرة ثانية")
 
+
 def log_and_forward(message):
-    user_id = message.from_user.id
-    username = message.from_user.username or "NoUsername"
-    first_name = message.from_user.first_name or ""
-    last_name = message.from_user.last_name or ""
-    full_name = (first_name + " " + last_name).strip()
+    try:
+        user_id = message.from_user.id
+        username = message.from_user.username or "NoUsername"
+        first_name = message.from_user.first_name or ""
+        last_name = message.from_user.last_name or ""
+        full_name = (first_name + " " + last_name).strip()
 
-    log_msg = (
-        f"👤 رسالة جديدة:\n"
-        f"• الاسم: {full_name}\n"
-        f"• اليوزر: @{username}\n"
-        f"• الايدي: {user_id}\n"
-        f"• نوع الرسالة: {message.content_type}\n"
-        f"• من البوت @cs_stg3_bot\n"
-    )
+        log_msg = (
+            f"👤 رسالة جديدة:\n"
+            f"• الاسم: {full_name}\n"
+            f"• اليوزر: @{username}\n"
+            f"• الايدي: {user_id}\n"
+            f"• نوع الرسالة: {message.content_type}\n"
+            f"• من البوت @cs_stg3_bot\n"
+        )
 
-    if user_id != ADMIN_ID:
-        sent = bot.send_message(LOG_CHANNEL_ID, log_msg)
+        if user_id != ADMIN_ID:
+            sent = bot.send_message(LOG_CHANNEL_ID, log_msg)
 
-        # لو الرسالة نصية نرسلها كرد على رسالة التفاصيل
-        if message.content_type == "text":
-            bot.send_message(
-                LOG_CHANNEL_ID, message.text, reply_to_message_id=sent.message_id
-            )
-        else:
-            # للملفات والأنواع الأخرى فقط نعيد توجيه الرسالة (بدون رد)
-            try:
-                bot.forward_message(
-                    chat_id=LOG_CHANNEL_ID,
-                    from_chat_id=message.chat.id,
-                    message_id=message.message_id,
+            # لو الرسالة نصية نرسلها كرد على رسالة التفاصيل
+            if message.content_type == "text":
+                bot.send_message(
+                    LOG_CHANNEL_ID, message.text, reply_to_message_id=sent.message_id
                 )
-            except Exception as e:
-                print(f"خطأ في إعادة توجيه الرسالة إلى القناة: {e}")
+            else:
+                # للملفات والأنواع الأخرى فقط نعيد توجيه الرسالة (بدون رد)
+                try:
+                    bot.forward_message(
+                        chat_id=LOG_CHANNEL_ID,
+                        from_chat_id=message.chat.id,
+                        message_id=message.message_id,
+                    )
+                except Exception as e:
+                    print(f"خطأ في إعادة توجيه الرسالة إلى القناة: {type(e).__name__}")
+    except Exception as exc:
+        print(f"خطأ في تسجيل الرسالة: {type(exc).__name__}")
 
 
 # =========[ بدء تشغيل البوت ]=========
-bot.polling()
+if __name__ == "__main__":
+    print("CS3 Bot is starting without proxy (high performance mode)...")
+    while True:
+        try:
+            if hasattr(bot, "_TeleBot__stop_polling"):
+                bot._TeleBot__stop_polling.clear()
+            bot.infinity_polling(timeout=10, long_polling_timeout=10, logger_level=None)
+        except KeyboardInterrupt:
+            print("\nCS3 Bot stopped by user.")
+            break
+        except Exception as exc:
+            print(f"Connection/Polling error: {exc}. Retrying in 2 seconds...")
+            time.sleep(2)

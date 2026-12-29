@@ -1,6 +1,15 @@
 # Environment variables (contains secrets)
 .env
+users.json
+.vercel/
+cs3_terms_btn2cmd.json
+cs3_terms_cmd2values.json
+terms_btn2cmd.json
+terms_cmd2values.json
 
 # Python cache
 __pycache__/
 *.pyc
+.pytest_cache/
+.coverage
+htmlcov/

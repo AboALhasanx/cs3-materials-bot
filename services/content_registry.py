@@ -59,10 +59,12 @@ class ContentRegistry:
             self._load_error = f"Invalid JSON in {self._file_path}: {e}"
             self._items = []
 
-        # Build lookup dicts (include both active and inactive)
+        # Only active records should be reachable from user-visible buttons.
         self._button_to_command = {}
         self._command_to_content = {}
         for item in self._items:
+            if not item.get('active', False):
+                continue
             label = item.get('button_label')
             cmd = item.get('command_key')
             if label:
@@ -92,12 +94,12 @@ class ContentRegistry:
 
     @property
     def button_to_command(self):
-        """dict mapping button_label -> command_key (all items)."""
+        """dict mapping active button labels to command keys."""
         return dict(self._button_to_command)
 
     @property
     def command_to_content(self):
-        """dict mapping command_key -> content item dict (all items)."""
+        """dict mapping active command keys to content item dicts."""
         return dict(self._command_to_content)
 
     @property
