@@ -11,19 +11,25 @@ built with [`pyTelegramBotAPI`](https://pytba.readthedocs.io/).
 cs3/
 ├── main.py                           ← Bot entry point
 ├── app.py                            ← Flask webhook entrypoint for Vercel
-├── membership.py                     ← Bounded membership-check cache
 ├── config.py                         ← Tokens & channel IDs
 ├── global_vars.py                    ← UI strings & emoji prefixes
 ├── term1_keyboard.py                 ← Term 1 keyboard definitions
 ├── term2_keyboard.py                 ← Term 2 keyboard definitions
+├── handlers/
+│   ├── navigation.py                 ← Menus, navigation, and rating
+│   └── content.py                    ← Content-button delivery
 ├── data/
 │   └── content_items.json            ← **RUNTIME** content catalog
 ├── services/
-│   └── content_registry.py           ← Reads & validates the catalog
+│   ├── activity_log.py               ← Telegram channel activity logging
+│   ├── content_registry.py           ← Reads & validates the catalog
+│   ├── forwarding.py                 ← Telegram content forwarding
+│   └── membership.py                 ← Bounded membership-check cache
 ├── scripts/
 │   ├── validate_content_items.py     ← Validates content_items.json
 │   └── check_content_registry.py     ← Smoke-test for ContentRegistry
 │   └── set_webhook.py                ← Safely sets the production Telegram webhook
+└── tests/                            ← Unit tests for handlers and services
 ```
 
 ---
@@ -178,7 +184,7 @@ Keep `.env` and `users.json` out of Git.
 
 ```powershell
 # Compile all Python files
-python -m py_compile app.py main.py membership.py services\content_registry.py scripts\*.py
+python -m compileall -q app.py main.py handlers services scripts tests
 
 # Run unit tests
 python -m pytest -q

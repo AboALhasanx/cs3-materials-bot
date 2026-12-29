@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from membership import MembershipChecker
+from services.membership import MembershipChecker
 
 
 class FakeTelegram:

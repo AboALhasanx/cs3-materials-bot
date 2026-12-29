@@ -1,569 +1,131 @@
-import telebot
-import random
-import time
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-from telebot import apihelper
+"""CS3 bot bootstrap and local polling entrypoint."""
 
-# =========[ استيراد البيانات من الملفات الأخرى ]=========
+import time
+
+import requests
+import telebot
+from requests.adapters import HTTPAdapter
+from telebot import apihelper
+from urllib3.util.retry import Retry
+
 from config import (
     ADMIN_ID,
     BOT_TOKEN,
     LOG_CHANNEL_ID,
     TELEGRAM_PROXY_URL,
+    cs_apps,
     cs_stg3,
-    cs_stg3_onefile,
     cs_stg3_deleted,
-    cs_apps
+    cs_stg3_onefile,
 )
-
-# API / Network session optimization & connection pooling
-_http_session = requests.Session()
-_http_adapter = HTTPAdapter(
-    pool_connections=20,
-    pool_maxsize=20,
-    max_retries=Retry(
-        total=3,
-        backoff_factor=0.2,
-        status_forcelist=[500, 502, 503, 504],
-        raise_on_status=False,
-    ),
-)
-_http_session.mount("https://", _http_adapter)
-_http_session.mount("http://", _http_adapter)
-
-apihelper.session = _http_session
-apihelper.SESSION_TIME_TO_LIVE = None
-apihelper.CONNECT_TIMEOUT = 5
-apihelper.READ_TIMEOUT = 10
-apihelper.LONG_POLLING_TIMEOUT = 10
-
-if TELEGRAM_PROXY_URL and TELEGRAM_PROXY_URL.strip():
-    apihelper.proxy = {"https": TELEGRAM_PROXY_URL.strip()}
-else:
-    apihelper.proxy = None
-
-from global_vars import (
-    about_bot_msg,
-    back_term1,
-    chose_from,
-    networks1_lab_title,
-    networks1_theo_title,
-    ai_lab_title,
-    ai_theo_title,
-    software_engineering_lab_title,
-    software_engineering_theo_title,
-    multimedia_lab_title,
-    multimedia_theo_title,
-    compilers1_lab_title,
-    compilers1_theo_title,
-    english_title,
-    operations_research_title,
-    back_term2,
-    networks2_lab_title,
-    networks2_theo_title,
-    data_enc_lab_title,
-    data_enc_theo_title,
-    data_mining_lab_title,
-    data_mining_theo_title,
-    dis_db_lab_title,
-    dis_db_theo_title,
-    compilers2_lab_title,
-    compilers2_theo_title,
-    web_prog_title
-)
-
-from term1_keyboard import (
-    main_term1_keyboard,
-    ai_lab_buttons,
-    ai_theo_buttons,
-    software_eng_lab_buttons,
-    software_eng_theo_buttons,
-    multimedia_lab_buttons,
-    multimedia_theo_buttons,
-    networks1_lab_buttons,
-    networks1_theo_buttons,
-    compilers1_lab_buttons,
-    compilers1_theo_buttons,
-    operation_research_buttons,
-    english_buttons
-)
-
-from term2_keyboard import (
-    give_rating,
-    main_term2_keyboard,
-    main_term_select,
-    webProgramming_buttons,
-    networks2_lab_buttons,
-    networks2_theo_buttons,
-    data_mining_lab_buttons,
-    data_mining_theo_buttons,
-    distributed_databases_lab_buttons,
-    distributed_databases_theo_buttons,
-    data_encryption_lab_buttons,
-    data_encryption_theo_buttons,
-    compilers2_lab_buttons,
-    compilers2_theo_buttons
-)
-
+from handlers.content import register_content_handlers
+from handlers.navigation import register_navigation_handlers
+from services.activity_log import ActivityLogger
 from services.content_registry import ContentRegistry
-from services.forwarding import forward_content_messages
-from membership import MembershipChecker
+from services.membership import MembershipChecker
 
 
-# =========[ تهيئة البوت ]=========
+def _configure_telegram_http() -> None:
+    """Configure a pooled HTTP session for Telegram Bot API calls."""
+    session = requests.Session()
+    adapter = HTTPAdapter(
+        pool_connections=20,
+        pool_maxsize=20,
+        max_retries=Retry(
+            total=3,
+            backoff_factor=0.2,
+            status_forcelist=(500, 502, 503, 504),
+            raise_on_status=False,
+        ),
+    )
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+
+    apihelper.session = session
+    apihelper.SESSION_TIME_TO_LIVE = None
+    apihelper.CONNECT_TIMEOUT = 5
+    apihelper.READ_TIMEOUT = 10
+    apihelper.LONG_POLLING_TIMEOUT = 10
+    apihelper.proxy = (
+        {"https": TELEGRAM_PROXY_URL}
+        if TELEGRAM_PROXY_URL
+        else None
+    )
+
+
+_configure_telegram_http()
+
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None, threaded=False)
 content_registry = ContentRegistry()
+membership_checker = MembershipChecker(
+    bot,
+    cache_ttl=60,
+    max_cache_size=4096,
+)
+activity_logger = ActivityLogger(bot, ADMIN_ID, LOG_CHANNEL_ID)
 
-membership_checker = MembershipChecker(bot, cache_ttl=60, max_cache_size=4096)
+CHANNEL_IDS = {
+    "cs_stg3": cs_stg3,
+    "cs_stg3_onefile": cs_stg3_onefile,
+    "cs_stg3_deleted": cs_stg3_deleted,
+    "cs_apps": cs_apps,
+}
 
-# =========[ التحقق من عضوية المستخدم في القنوات ]=========
+
 def is_user_member(user_id, chat_id):
     return membership_checker.is_member(user_id, chat_id)
 
 
 def check_and_respond(message, response_function, *args):
-    """
-    دالة وسيطة تتأكد من اشتراك المستخدم في القنوات المطلوبة
-    قبل تنفيذ الدالة response_function.
-    """
+    """Check required channel membership before running a menu response."""
     user = message.from_user
-    first_name = user.first_name
-    user_id = user.id
-    required_channels = ["@cs_stg3"]
+    required_channels = ("@cs_stg3",)
 
-    all_membership_valid = all(is_user_member(user_id, channel) for channel in required_channels)
-
-    if all_membership_valid:
+    if all(is_user_member(user.id, channel) for channel in required_channels):
         response_function(message, *args)
-    else:
-        bot.send_message(
-            message.chat.id,
-            f"⤦ اوكف {first_name} شو ما مشترك بالقناة ⁉️🫣\n"
-            "اشترك وارجع اضغط على /start\n"
-            "• قناة الملازم: @cs_stg3"
-        )
-
-
-# =========[ أوامر البوت الأساسية ]=========
-@bot.message_handler(commands=['start'])
-def send_welcome(message):
-    log_and_forward(message)
-    """
-    الأمر /start:
-    - يرسل رسالة ترحيبية فيها قائمة المواد.
-    """
-    def respond(msg):
-        welcome_text = (
-            "<b>• شلونهم ابطالنا 🦾\n\n"
-            "• اختار من القائمة المادة 🎛⚡️\n\n"
-            "<blockquote>👨🏻‍💻المطور : @ab0_alhasan</blockquote>\n\n"
-            "<blockquote>💻 قناة المشاريع البرمجية : @CodeLabIQ</blockquote></b>"
-        )
-        bot.reply_to(msg, welcome_text, parse_mode='HTML', reply_markup=main_term_select())
-
-
-    # إذا كان المستخدم مشتركا بكل القنوات، يعرض له القوائم
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(commands=['about'])
-@bot.message_handler(func=lambda message: message.text == "🪧 عن البوت 🪧")
-def about_bot(message):
-    log_and_forward(message)
-    bot.reply_to(message, about_bot_msg, parse_mode='HTML')
-
-
-def chose_from_markup(message, reply_markup):
-    bot.reply_to(message, chose_from, reply_markup=reply_markup)
-
-
-# =========[ تقييم البوت ]=========
-@bot.message_handler(func=lambda message: message.text == "تقييم البوت")
-def open_rating_menu(message):
-    log_and_forward(message)
-    def respond(msg):
-        bot.reply_to(msg, chose_from, reply_markup=give_rating())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(commands=['rating'])
-def open_rating_menu_cmd(message):
-    log_and_forward(message)
-    def respond(msg):
-        bot.reply_to(msg, chose_from, reply_markup=give_rating())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda message: message.text in [
-    "🎖🏆 واحد عراق 😶‍🌫✋🏻",
-    "عاش يسطا 👀🔥",
-    "الله على الروقان ✨😌",
-    "جيد 👍🙂",
-    "تحجي صدك 🦦؟"
-])
-def handle_rating(message):
-    rating = message.text
-    good_response = ["حبيب اخوك 😇", "حبيبي نورتني ", "صدك جذب تدلل 😊"]
-    veryGood_response = [
-        "اخويا ياسطا 😎🤙🏻", "تسلم يالقالي 😴🫶", "نورك هذا لو الشمس؟ عمي منورنا 😔❤️‍🔥",
-        "يا هلا وغلا بالعزيز 🫂❤️‍🔥", "شهادة اعتزُ بيها 🤝🏻", "هاي الوردة تستاهلك 🌹🫴"
-    ]
-    ok_response = ["خوش 🤨", "تمام 🙄", "ماشي 🙃", "اوك 🌚", "شوكران يمحترم 😒", "مثل تقديرك 🫠"]
-
-    if rating == "تحجي صدك 🦦؟":
-        response_text = "هاي ليش 💔🗿؟ \nراسلني وكلي اذا اكو مشكلة بالبوت @ab0_alhasan"
-    elif rating == "الله على الروقان ✨😌":
-        response_text = random.choice(good_response)
-    elif rating == "جيد 👍🙂":
-        response_text = random.choice(ok_response)
-    else:
-        response_text = random.choice(veryGood_response)
-
-    bot.send_message(message.chat.id, response_text, reply_markup=main_term_select())
-
-
-# =========[ الكورس الأول ]=========
-@bot.message_handler(commands=['term1'])
-def cmd_term1(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, main_term1_keyboard())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda message: message.text == "الكورس الاول")
-def to_term1_menu(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, main_term1_keyboard())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == ai_lab_title)
-def ai_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, ai_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == ai_theo_title)
-def ai_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, ai_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == software_engineering_lab_title)
-def sEng_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, software_eng_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == software_engineering_theo_title)
-def sEng_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, software_eng_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == multimedia_lab_title)
-def mm_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, multimedia_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == multimedia_theo_title)
-def mm_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, multimedia_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == networks1_lab_title)
-def net1_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, networks1_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == networks1_theo_title)
-def net1_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, networks1_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == compilers1_lab_title)
-def comp1_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, compilers1_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == compilers1_theo_title)
-def comp1_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, compilers1_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == english_title)
-def english_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, english_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == operations_research_title)
-def operations_research_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, operation_research_buttons())
-    check_and_respond(message, respond)
-
-
-# =========[ الكورس الثاني ]=========
-@bot.message_handler(commands=['term2'])
-def cmd_term2(message):
-    log_and_forward(message)
-    def respond(msg):
-        bot.reply_to(msg, chose_from, reply_markup=main_term2_keyboard())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == "الكورس الثاني")
-def to_term2_menu(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, main_term2_keyboard())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == web_prog_title)
-def web_prog_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, webProgramming_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == compilers2_lab_title)
-def comp2_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, compilers2_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == compilers2_theo_title)
-def comp2_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, compilers2_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == networks2_lab_title)
-def net2_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, networks2_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == networks2_theo_title)
-def net2_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, networks2_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == dis_db_lab_title)
-def dist_db_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, distributed_databases_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == dis_db_theo_title)
-def dist_db_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, distributed_databases_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == data_enc_lab_title)
-def data_enc_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, data_encryption_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == data_enc_theo_title)
-def data_enc_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, data_encryption_theo_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == data_mining_lab_title)
-def data_mining_lab_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, data_mining_lab_buttons())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == data_mining_theo_title)
-def data_mining_theo_redirect(message):
-    log_and_forward(message)
-    def respond(msg):
-        chose_from_markup(msg, data_mining_theo_buttons())
-    check_and_respond(message, respond)
-
-
-# =========[ أزرار الرجوع و الرئيسية ]=========
-@bot.message_handler(func=lambda msg: msg.text == back_term1)
-def return_to_term1_menu(message):
-    log_and_forward(message)
-    def respond(msg):
-        bot.reply_to(msg, chose_from, reply_markup=main_term1_keyboard())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text == back_term2)
-def return_to_term2_menu(message):
-    log_and_forward(message)
-    def respond(msg):
-        bot.reply_to(msg, chose_from, reply_markup=main_term2_keyboard())
-    check_and_respond(message, respond)
-
-
-@bot.message_handler(func=lambda msg: msg.text in ["القائمة الرئيسية", "خروج من التقييم"])
-def return_to_main_menu(message):
-    log_and_forward(message)
-    def respond(msg):
-        bot.reply_to(msg, "القائمة الرئيسية", reply_markup=main_term_select())
-    check_and_respond(message, respond)
-
-
-# =========[ التعامل مع الأزرار التي لها أوامر جاهزة ]=========
-
-@bot.message_handler(func=lambda msg: content_registry.get_command_for_button(msg.text) is not None)
-def handle_button(message):
-    log_and_forward(message)
-    command = content_registry.get_command_for_button(message.text)
-    get_file_command(message, command)
-
-
-def get_file_command(message, command):
-    content = content_registry.get_content_for_command(command)
-    if content is None:
-        bot.reply_to(message, "⏳ماكو حاليا هذا الملف")
         return
 
-    channel_key = content.get("channel_key")
-    channel_map = {
-        "cs_stg3": cs_stg3,
-        "cs_stg3_onefile": cs_stg3_onefile,
-        "cs_stg3_deleted": cs_stg3_deleted,
-        "cs_apps": cs_apps,
-    }
-    CHANNEL_ID = channel_map.get(channel_key)
-
-    if CHANNEL_ID is None:
-        bot.reply_to(message, "⏳ماكو حاليا هذا الملف")
-        return
-
-    message_ids = content.get("message_ids", [])
-    if not message_ids:
-        bot.reply_to(message, "⏳ماكو حاليا هذا الملف")
-        return
-
-    message_text = "⬆️⬆️🫡"
-    try:
-        forward_content_messages(bot, message.chat.id, CHANNEL_ID, message_ids)
-        bot.reply_to(message, message_text)
-    except Exception as e:
-        error_code = getattr(e, "error_code", None)
-        description = getattr(e, "description", "")
-        print(
-            f"[forward] failed type={type(e).__name__} "
-            f"code={error_code} description={str(description)[:240]}"
-        )
-        bot.reply_to(message, "💢اكو مشكلة من البوت.\n حاول مرة ثانية")
+    bot.send_message(
+        message.chat.id,
+        f"⤦ اوكف {user.first_name} شو ما مشترك بالقناة ⁉️🫣\n"
+        "اشترك وارجع اضغط على /start\n"
+        "• قناة الملازم: @cs_stg3",
+    )
 
 
-def log_and_forward(message):
-    try:
-        user_id = message.from_user.id
-        username = message.from_user.username or "NoUsername"
-        first_name = message.from_user.first_name or ""
-        last_name = message.from_user.last_name or ""
-        full_name = (first_name + " " + last_name).strip()
-
-        log_msg = (
-            f"👤 رسالة جديدة:\n"
-            f"• الاسم: {full_name}\n"
-            f"• اليوزر: @{username}\n"
-            f"• الايدي: {user_id}\n"
-            f"• نوع الرسالة: {message.content_type}\n"
-            f"• من البوت @cs_stg3_bot\n"
-        )
-
-        if user_id != ADMIN_ID:
-            sent = bot.send_message(LOG_CHANNEL_ID, log_msg)
-
-            # لو الرسالة نصية نرسلها كرد على رسالة التفاصيل
-            if message.content_type == "text":
-                bot.send_message(
-                    LOG_CHANNEL_ID, message.text, reply_to_message_id=sent.message_id
-                )
-            else:
-                # للملفات والأنواع الأخرى فقط نعيد توجيه الرسالة (بدون رد)
-                try:
-                    bot.forward_message(
-                        chat_id=LOG_CHANNEL_ID,
-                        from_chat_id=message.chat.id,
-                        message_id=message.message_id,
-                    )
-                except Exception as e:
-                    print(f"خطأ في إعادة توجيه الرسالة إلى القناة: {type(e).__name__}")
-    except Exception as exc:
-        print(f"خطأ في تسجيل الرسالة: {type(exc).__name__}")
+# Register menu handlers first; the content handler is intentionally last.
+register_navigation_handlers(
+    bot,
+    activity_logger.log_and_forward,
+    check_and_respond,
+)
+register_content_handlers(
+    bot,
+    content_registry,
+    CHANNEL_IDS,
+    activity_logger.log_and_forward,
+)
 
 
-# =========[ بدء تشغيل البوت ]=========
-if __name__ == "__main__":
-    print("CS3 Bot is starting without proxy (high performance mode)...")
+def run_polling() -> None:
+    """Run the local long-polling mode; production uses app.py webhooks."""
+    print("CS3 Bot is starting...")
     while True:
         try:
             if hasattr(bot, "_TeleBot__stop_polling"):
                 bot._TeleBot__stop_polling.clear()
-            bot.infinity_polling(timeout=10, long_polling_timeout=10, logger_level=None)
+            bot.infinity_polling(
+                timeout=10,
+                long_polling_timeout=10,
+                logger_level=None,
+            )
         except KeyboardInterrupt:
             print("\nCS3 Bot stopped by user.")
             break
         except Exception as exc:
-            print(f"Connection/Polling error: {exc}. Retrying in 2 seconds...")
+            print(f"Connection/Polling error: {type(exc).__name__}. Retrying.")
             time.sleep(2)
+
+
+if __name__ == "__main__":
+    run_polling()
