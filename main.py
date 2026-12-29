@@ -109,6 +109,7 @@ from term2_keyboard import (
 )
 
 from services.content_registry import ContentRegistry
+from services.forwarding import forward_content_messages
 from membership import MembershipChecker
 
 
@@ -595,18 +596,15 @@ def get_file_command(message, command):
 
     message_text = "⬆️⬆️🫡"
     try:
-        if len(message_ids) == 1:
-            bot.forward_message(message.chat.id, CHANNEL_ID, message_ids[0])
-        elif len(message_ids) > 1:
-            forward_many = getattr(bot, "forward_messages", None)
-            if callable(forward_many):
-                forward_many(message.chat.id, CHANNEL_ID, message_ids)
-            else:
-                for post_id in message_ids:
-                    bot.forward_message(message.chat.id, CHANNEL_ID, post_id)
+        forward_content_messages(bot, message.chat.id, CHANNEL_ID, message_ids)
         bot.reply_to(message, message_text)
     except Exception as e:
-        print(f"[forward] error: {type(e).__name__}")
+        error_code = getattr(e, "error_code", None)
+        description = getattr(e, "description", "")
+        print(
+            f"[forward] failed type={type(e).__name__} "
+            f"code={error_code} description={str(description)[:240]}"
+        )
         bot.reply_to(message, "💢اكو مشكلة من البوت.\n حاول مرة ثانية")
 
 
